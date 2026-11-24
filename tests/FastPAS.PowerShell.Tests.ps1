@@ -38,13 +38,19 @@ Describe 'FastPAS profiles' {
     BeforeEach {
         Remove-Item -LiteralPath $env:FASTPAS_DATA_ROOT -Recurse -Force -ErrorAction SilentlyContinue
         Mock -ModuleName FastPAS.PowerShell Remove-FastPASLegacyCredential {}
-        Mock -ModuleName FastPAS.PowerShell Resolve-FastPASTenant { [pscustomobject]@{IdentityHost = 'discovered.my.idaptive.app' } }
+        Mock -ModuleName FastPAS.PowerShell Resolve-FastPASTenant {
+            [pscustomobject]@{
+                IdentityHost = 'discovered.my.idaptive.app'
+                VaultApiBaseUrl = 'https://example.privilegecloud.cyberark.cloud/api'
+            }
+        }
     }
 
     It 'stores OAuth profile metadata without requesting or serializing a secret' {
         $profileRecord = New-FastPASProfile -name test -Subdomain example -AuthType oauth -ApplicationId app -ClientId client -SetActive
         $profileRecord.Name | Should -Be 'test'
         $profileRecord.IdentityHost | Should -Be 'discovered.my.idaptive.app'
+        $profileRecord.VaultApiBaseUrl | Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
         $raw = Get-Content (Join-Path $env:FASTPAS_DATA_ROOT 'profiles.json') -Raw
         $raw | Should -Not -Match 'SyntheticSecret'
         $raw | Should -Not -Match 'clientSecret'
@@ -59,6 +65,58 @@ Describe 'FastPAS profiles' {
         $profileRecord = New-FastPASProfile -name federated -Subdomain example -IdentityHost discovered.my.idaptive.app -AuthType federated -Username user@example.invalid
         $profileRecord.AuthType | Should -Be 'federated'
         $profileRecord.PSObject.Properties.Name | Should -Not -Contain 'SecretStored'
+    }
+
+    It 'preserves explicit Gen 3 and Gen 2 Privilege Cloud API routes' {
+        $gen3 = New-FastPASProfile -Name gen3 -Subdomain example -IdentityHost discovered.my.idaptive.app `
+            -VaultApiBaseUrl 'https://example.privilegecloud.cyberark.cloud/api/' -AuthType interactive -Username user@example.invalid
+        $gen2 = New-FastPASProfile -Name gen2 -Subdomain legacy -IdentityHost discovered.my.idaptive.app `
+            -VaultApiBaseUrl 'https://legacy.privilegecloud.cyberark.cloud/PasswordVault/API/' -AuthType interactive -Username user@example.invalid
+
+        $gen3.VaultApiBaseUrl | Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
+        $gen3.PVWAUrl | Should -Be 'https://example.privilegecloud.cyberark.cloud'
+        $gen2.VaultApiBaseUrl | Should -Be 'https://legacy.privilegecloud.cyberark.cloud/PasswordVault/API'
+        $gen2.PVWAUrl | Should -Be 'https://legacy.privilegecloud.cyberark.cloud/PasswordVault'
+    }
+
+    It 'repairs a saved Gen 2 endpoint when the Gen 3 route is detected' {
+        $profileRecord = New-FastPASProfile -Name repair -Subdomain example -IdentityHost discovered.my.idaptive.app `
+            -VaultApiBaseUrl 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API' `
+            -AuthType oauth -ApplicationId app -ClientId client
+        Mock -ModuleName FastPAS.PowerShell Test-FastPASVaultApiEndpoint {
+            $BaseUrl.EndsWith('/api', [StringComparison]::Ordinal)
+        }
+        Mock -ModuleName FastPAS.PowerShell Invoke-FastPASRawRequest {
+            [pscustomobject]@{
+                StatusCode = 200
+                Raw = '{}'
+                Data = [pscustomobject]@{access_token = 'synthetic-token'; expires_in = 900}
+            }
+        }
+        $runtimeSecret = [Security.SecureString]::new()
+        foreach ($character in 'SyntheticSecret'.ToCharArray()) { $runtimeSecret.AppendChar($character) }
+        $runtimeSecret.MakeReadOnly()
+
+        $context = Connect-FastPAS -ProfileId $profileRecord.Id -Secret $runtimeSecret -NonInteractive
+        $context.Profile.VaultApiBaseUrl | Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
+        (Get-FastPASProfile -Id $profileRecord.Id).VaultApiBaseUrl |
+            Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
+        Disconnect-FastPAS $context
+        $runtimeSecret.Dispose()
+    }
+
+    It 'writes config and audit files without mutable schema or encoding variables' {
+        Remove-Variable -Name ConfigSchemaVersion, Utf8EncodingName -Scope Script -ErrorAction SilentlyContinue
+        $profileRecord = New-FastPASProfile -Name stateless -Subdomain example -AuthType interactive -Username user@example.invalid
+        $profileRecord.VaultApiBaseUrl | Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
+        (Get-Content (Join-Path $env:FASTPAS_DATA_ROOT 'profiles.json') -Raw | ConvertFrom-Json).schemaVersion | Should -Be 3
+
+        $context = [pscustomobject]@{Profile = $profileRecord; CorrelationId = 'stateless-test'}
+        & (Get-Module FastPAS.PowerShell) {
+            param($AuditContext)
+            Write-FastPASAuditEvent -Context $AuditContext -CommandId test -Outcome succeeded -Detail @{}
+        } $context
+        Test-Path (Join-Path $env:FASTPAS_DATA_ROOT 'logs/operations.jsonl') | Should -BeTrue
     }
 
     It 'keeps multiple profiles and resolves each by name or ID' {
@@ -130,6 +188,35 @@ Describe 'FastPAS profiles' {
         Disconnect-FastPAS -Context $context
         $context.RuntimeSecret | Should -BeNullOrEmpty
         $runtimePassword.Dispose()
+    }
+}
+
+Describe 'ISPSS API generation routing' {
+    InModuleScope FastPAS.PowerShell {
+        It 'prefers the Gen 3 API route when it exists' {
+            Mock Test-FastPASVaultApiEndpoint { $BaseUrl.EndsWith('/api', [StringComparison]::Ordinal) }
+            Resolve-FastPASPrivilegeCloudApiBaseUrl -Subdomain example |
+                Should -Be 'https://example.privilegecloud.cyberark.cloud/api'
+        }
+
+        It 'falls back to the Gen 2 API route when Gen 3 is unavailable' {
+            Mock Test-FastPASVaultApiEndpoint { $BaseUrl -match '/PasswordVault/API$' }
+            Resolve-FastPASPrivilegeCloudApiBaseUrl -Subdomain example |
+                Should -Be 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API'
+        }
+
+        It 'keeps the saved route when endpoint probing is blocked' {
+            Mock Test-FastPASVaultApiEndpoint { $false }
+            Resolve-FastPASPrivilegeCloudApiBaseUrl -Subdomain example `
+                -PreferredUrl 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API' |
+                Should -Be 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API'
+        }
+
+        It 'joins Gen 3 relative API paths without duplicating the API segment' {
+            Join-FastPASApiUri -BaseUrl 'https://example.privilegecloud.cyberark.cloud/api' `
+                -Path 'API/Safes?offset=500' -Query @{} |
+                Should -Be 'https://example.privilegecloud.cyberark.cloud/api/Safes?offset=500'
+        }
     }
 }
 
@@ -612,8 +699,8 @@ Describe 'Bulk account deletion by AccountID CSV' {
         It 'deletes every unique account ID and exports a result for each row' {
             $path = Join-Path $TestDrive 'account-deletions.csv'
             @(
-                [pscustomobject]@{AccountID = '12_3'},
-                [pscustomobject]@{AccountID = '44 5'}
+                [pscustomobject]@{AccountID = '12_3'; Unused = ''},
+                [pscustomobject]@{AccountID = '44 5'; Unused = $null}
             ) | Export-Csv -LiteralPath $path -NoTypeInformation
             Mock Invoke-FastPASApiRequest { [pscustomobject]@{} }
 

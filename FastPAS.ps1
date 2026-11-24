@@ -154,7 +154,7 @@ function New-FastPASInteractiveProfile {
         catch {
             Write-Warning "Automatic tenant discovery failed: $($_.Exception.Message)"
             do { $identityHost = Read-Host 'CyberArk Identity host (for example AAT1234.id.cyberark.cloud)' }until(-not [string]::IsNullOrWhiteSpace($identityHost))
-            do { $vaultApiBaseUrl = Read-Host 'Privilege Cloud API URL (ending in /PasswordVault/API)' }until(-not [string]::IsNullOrWhiteSpace($vaultApiBaseUrl))
+            do { $vaultApiBaseUrl = Read-Host 'Privilege Cloud API URL (Gen 3 /api or Gen 2 /PasswordVault/API)' }until(-not [string]::IsNullOrWhiteSpace($vaultApiBaseUrl))
         }
         $authType = (Read-FastPASMenuChoice -Prompt 'Choose ISPSS authentication' -Items @(
                 [pscustomobject]@{DisplayName = 'OAuth service user'; Value = 'oauth' },

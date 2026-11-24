@@ -17,6 +17,13 @@ The profile builder asks for:
 - OAuth application/client IDs, or the human username;
 - Identity host and Privilege Cloud API URL only when discovery needs an override.
 
+FastPAS probes the tenant API generation during discovery. Gen 3 uses
+`https://<subdomain>.privilegecloud.cyberark.cloud/api`; Gen 2 uses
+`https://<subdomain>.privilegecloud.cyberark.cloud/PasswordVault/API`. Either
+exact URL can be supplied as an override. A saved endpoint is changed only when
+the alternate route is positively detected; if probing is blocked, FastPAS
+keeps the saved value.
+
 External IdP profiles open the CyberArk-provided HTTPS URL in the system browser,
 so Entra, Okta, Ping, or another configured provider owns its password, MFA, and
 conditional-access flow. FastPAS receives only the CyberArk continuation data.

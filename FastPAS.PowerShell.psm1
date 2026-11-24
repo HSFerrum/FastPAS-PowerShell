@@ -2,13 +2,20 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:ModuleRoot = $PSScriptRoot
-$script:ConfigSchemaVersion = 3
 $script:SecretTargetPrefix = 'FastPAS.PowerShell/profile/'
 $script:SensitiveNames = @('Authorization', 'client_secret', 'password', 'secret', 'token', 'answer')
 $script:IsWindowsPlatform = if (Get-Variable IsWindows -ErrorAction SilentlyContinue) { [bool]$IsWindows } else { $env:OS -eq 'Windows_NT' }
-$script:Utf8EncodingName = if ($PSVersionTable.PSVersion.Major -ge 6) { 'utf8NoBOM' } else { 'UTF8' }
 if ($PSVersionTable.PSVersion.Major -lt 6) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+
+# Keep invariant values behind functions instead of mutable module variables.
+# This also makes config and file output resilient when a host reloads exported
+# functions into a different session state.
+function Get-FastPASConfigSchemaVersion { return 3 }
+function Get-FastPASUtf8EncodingName {
+    if ($PSVersionTable.PSVersion.Major -ge 6) { return 'utf8NoBOM' }
+    return 'UTF8'
 }
 
 function ConvertTo-FastPASHashtable {
@@ -52,6 +59,76 @@ function Test-FastPASIdentityHost {
     return $clean.EndsWith('.id.cyberark.cloud') -or $clean.EndsWith('.my.idaptive.app')
 }
 
+function ConvertTo-FastPASPrivilegeCloudApiBaseUrl {
+    param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Url)
+    $candidate = $Url.Trim().TrimEnd('/')
+    if ($candidate -notmatch '^https://') { throw 'Privilege Cloud API URLs must be absolute HTTPS URLs.' }
+    $parsed = $null
+    if (-not [uri]::TryCreate($candidate, [UriKind]::Absolute, [ref]$parsed) -or -not $parsed.Host -or $parsed.UserInfo) {
+        throw "Privilege Cloud API URL '$Url' is invalid."
+    }
+    if ($parsed.Query -or $parsed.Fragment) { throw 'Privilege Cloud API URL cannot contain a query string or fragment.' }
+    if ($parsed.Host -notmatch '(?i)\.privilegecloud\.cyberark\.(?:cloud|com)$') {
+        throw "Privilege Cloud API host '$($parsed.Host)' is not a supported privilegecloud.cyberark.cloud/com hostname."
+    }
+    $path = $parsed.AbsolutePath.TrimEnd('/')
+    if ([string]::IsNullOrWhiteSpace($path) -or $path -eq '/') { $path = '/api' }
+    elseif ($path -match '(?i)^/api$') { $path = '/api' }
+    elseif ($path -match '(?i)^/PasswordVault$') { $path = '/PasswordVault/API' }
+    elseif ($path -match '(?i)^/PasswordVault/API$') { $path = '/PasswordVault/API' }
+    else { throw 'Privilege Cloud API URL must be the tenant root, /api, /PasswordVault, or /PasswordVault/API.' }
+    return "$($parsed.Scheme)://$($parsed.Authority)$path"
+}
+
+function Test-FastPASVaultApiEndpoint {
+    param([Parameter(Mandatory)][string]$BaseUrl)
+    $parameters = @{
+        Uri = "$($BaseUrl.TrimEnd('/'))/Safes?limit=1"
+        Method = 'GET'
+        MaximumRedirection = 0
+        TimeoutSec = 6
+        UserAgent = 'FastPAS.PowerShell/0.5.4'
+        ErrorAction = 'Stop'
+    }
+    if ($PSVersionTable.PSVersion.Major -ge 6) { $parameters.SkipHttpErrorCheck = $true }
+    else { $parameters.UseBasicParsing = $true }
+    try {
+        $response = Invoke-WebRequest @parameters
+        $statusCode = [int]$response.StatusCode
+    }
+    catch {
+        $webResponse = $_.Exception.Response
+        if ($null -eq $webResponse) { return $false }
+        try { $statusCode = [int]$webResponse.StatusCode }
+        catch { return $false }
+    }
+    # An authenticated API commonly answers an anonymous probe with 401 or
+    # 403. Those responses prove the route exists; 404 and redirects do not.
+    return $statusCode -in @(200, 400, 401, 403, 405)
+}
+
+function Resolve-FastPASPrivilegeCloudApiBaseUrl {
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9-]+$')][string]$Subdomain,
+        [string]$PreferredUrl
+    )
+    $hostRoot = "https://$($Subdomain.Trim().ToLowerInvariant()).privilegecloud.cyberark.cloud"
+    $normalizedPreferred = $null
+    if (-not [string]::IsNullOrWhiteSpace($PreferredUrl)) {
+        try { $normalizedPreferred = ConvertTo-FastPASPrivilegeCloudApiBaseUrl $PreferredUrl }
+        catch { $normalizedPreferred = $null }
+    }
+    $candidates = @($normalizedPreferred, "$hostRoot/api", "$hostRoot/PasswordVault/API") |
+        Where-Object { $_ } | Select-Object -Unique
+    foreach ($candidate in $candidates) {
+        if (Test-FastPASVaultApiEndpoint -BaseUrl $candidate) { return $candidate }
+    }
+    # New Gen 3 tenants use the root /api route. An explicit Gen 2 URL remains
+    # supported when endpoint probing is unavailable or blocked.
+    if ($normalizedPreferred) { return $normalizedPreferred }
+    return "$hostRoot/api"
+}
+
 <#
 .SYNOPSIS
 Discovers the CyberArk Identity host and Vault API URL for a tenant subdomain.
@@ -88,12 +165,13 @@ function Resolve-FastPASTenant {
         catch { continue }
     }
     if (-not $identityHost) { throw "Could not discover the Identity host for tenant '$clean' from its shared-services, user-portal, or Privilege Cloud endpoints." }
+    $vaultApiBaseUrl = Resolve-FastPASPrivilegeCloudApiBaseUrl -Subdomain $clean
     [pscustomobject]@{
         Subdomain = $clean;
         IdentityHost = $identityHost;
         IdentityHostDiscovered = $true
         SharedServicesUrl = "https://$clean.cyberark.cloud"
-        VaultApiBaseUrl = "https://$clean.privilegecloud.cyberark.cloud/PasswordVault/API"
+        VaultApiBaseUrl = $vaultApiBaseUrl
         IdentityTokenUrlPrefix = "https://$identityHost/oauth2/token"
         PlatformTokenUrl = "https://$identityHost/oauth2/platformtoken"
     }
@@ -138,7 +216,7 @@ function Remove-FastPASLegacyCredential {
 }
 
 function New-FastPASDefaultConfig {
-    [ordered]@{ schemaVersion = $script:ConfigSchemaVersion;
+    [ordered]@{ schemaVersion = (Get-FastPASConfigSchemaVersion);
         activeProfileId = $null;
         profiles = @()
     }
@@ -192,10 +270,10 @@ function Read-FastPASConfig {
             if (-not $storedProfile.ContainsKey('deploymentType')) { $storedProfile.deploymentType = 'ispss' }
             if (-not $storedProfile.ContainsKey('skipCertificateCheck')) { $storedProfile.skipCertificateCheck = $false }
         }
-        $config.schemaVersion = $script:ConfigSchemaVersion
+        $config.schemaVersion = Get-FastPASConfigSchemaVersion
         Write-FastPASConfig $config
     }
-    if ($config.schemaVersion -ne $script:ConfigSchemaVersion) { throw "Unsupported FastPAS profile schema version '$($config.schemaVersion)'." }
+    if ($config.schemaVersion -ne (Get-FastPASConfigSchemaVersion)) { throw "Unsupported FastPAS profile schema version '$($config.schemaVersion)'." }
     if (-not $config.ContainsKey('profiles')) { $config.profiles = @() }
     return $config
 }
@@ -207,7 +285,7 @@ function Write-FastPASConfig {
     $null = New-Item -ItemType Directory -Path $directory -Force
     $temporary = "$path.$([guid]::NewGuid().ToString('N')).tmp"
     try {
-        $Config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $temporary -Encoding $script:Utf8EncodingName
+        $Config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $temporary -Encoding (Get-FastPASUtf8EncodingName)
         Move-Item -LiteralPath $temporary -Destination $path -Force
     }
     finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
@@ -258,12 +336,25 @@ function New-FastPASProfile {
         if ($AuthType -notin @('oauth', 'interactive', 'federated')) { throw "ISPSS profiles do not support '$AuthType' authentication. Choose oauth, interactive, or federated." }
         if ($AuthType -eq 'oauth' -and ([string]::IsNullOrWhiteSpace($ApplicationId) -or [string]::IsNullOrWhiteSpace($ClientId))) { throw 'ISPSS OAuth profiles require ApplicationId and ClientId.' }
         if ($AuthType -in @('interactive', 'federated') -and [string]::IsNullOrWhiteSpace($Username)) { throw 'ISPSS interactive and federated profiles require Username.' }
-        if ([string]::IsNullOrWhiteSpace($IdentityHost)) { $IdentityHost = (Resolve-FastPASTenant -Subdomain $Subdomain).IdentityHost }
+        $tenantResolution = $null
+        if ([string]::IsNullOrWhiteSpace($IdentityHost)) {
+            $tenantResolution = Resolve-FastPASTenant -Subdomain $Subdomain
+        }
+        if ([string]::IsNullOrWhiteSpace($IdentityHost)) { $IdentityHost = $tenantResolution.IdentityHost }
         $IdentityHost = $IdentityHost.Trim() -replace '^https?://', '' -replace '/.*$', ''
         if (-not (Test-FastPASIdentityHost $IdentityHost)) { throw "Identity host '$IdentityHost' is not a supported CyberArk Identity hostname." }
-        if (-not $VaultApiBaseUrl) { $VaultApiBaseUrl = "https://$Subdomain.privilegecloud.cyberark.cloud/PasswordVault/API" }
-        $PVWAUrl = Resolve-FastPASPVWAUrl $VaultApiBaseUrl
-        $VaultApiBaseUrl = "$PVWAUrl/API"
+        if ([string]::IsNullOrWhiteSpace($VaultApiBaseUrl)) {
+            $VaultApiBaseUrl = Get-FastPASObjectString $tenantResolution @('VaultApiBaseUrl')
+        }
+        if ([string]::IsNullOrWhiteSpace($VaultApiBaseUrl)) {
+            $VaultApiBaseUrl = "https://$($Subdomain.Trim().ToLowerInvariant()).privilegecloud.cyberark.cloud/api"
+        }
+        $VaultApiBaseUrl = ConvertTo-FastPASPrivilegeCloudApiBaseUrl $VaultApiBaseUrl
+        $apiUri = [uri]$VaultApiBaseUrl
+        $PVWAUrl = if ($apiUri.AbsolutePath -match '(?i)^/PasswordVault/API/?$') {
+            "$($apiUri.Scheme)://$($apiUri.Authority)/PasswordVault"
+        }
+        else { "$($apiUri.Scheme)://$($apiUri.Authority)" }
     }
     else {
         if ($AuthType -notin @('cyberark', 'ldap', 'radius', 'windows')) { throw "$DeploymentType profiles require cyberark, ldap, radius, or windows authentication." }
@@ -851,6 +942,33 @@ function Connect-FastPAS {
             if ([string]::IsNullOrWhiteSpace($profileRecord.IdentityHost)) { throw }
         }
     }
+    if ($deploymentType -eq 'ispss' -and -not [string]::IsNullOrWhiteSpace($profileRecord.Subdomain)) {
+        try {
+            $resolvedApiBase = Resolve-FastPASPrivilegeCloudApiBaseUrl -Subdomain $profileRecord.Subdomain `
+                -PreferredUrl $profileRecord.VaultApiBaseUrl
+            if ($resolvedApiBase -and $resolvedApiBase -ine $profileRecord.VaultApiBaseUrl) {
+                $profileRecord.VaultApiBaseUrl = $resolvedApiBase
+                $resolvedApiUri = [uri]$resolvedApiBase
+                $resolvedPvwaUrl = if ($resolvedApiUri.AbsolutePath -match '(?i)^/PasswordVault/API/?$') {
+                    "$($resolvedApiUri.Scheme)://$($resolvedApiUri.Authority)/PasswordVault"
+                }
+                else { "$($resolvedApiUri.Scheme)://$($resolvedApiUri.Authority)" }
+                $profileRecord.PVWAUrl = $resolvedPvwaUrl
+                $config = Read-FastPASConfig
+                foreach ($storedProfile in $config.profiles) {
+                    if ($storedProfile.id -eq $profileRecord.Id) {
+                        $storedProfile.vaultApiBaseUrl = $resolvedApiBase
+                        $storedProfile.pvwaUrl = $resolvedPvwaUrl
+                        $storedProfile.updatedAt = [DateTimeOffset]::UtcNow.ToString('o')
+                    }
+                }
+                Write-FastPASConfig $config
+            }
+        }
+        catch {
+            Write-Warning "Privilege Cloud API generation detection was unavailable; using the saved endpoint '$($profileRecord.VaultApiBaseUrl)'. $($_.Exception.Message)"
+        }
+    }
     $platformToken = $null
     $identityToken = $null
     $ownsSecret = $false
@@ -1022,7 +1140,7 @@ function Invoke-FastPASApiRequest {
     if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
         $detail = if ($response.Raw) { $response.Raw.Substring(0, [Math]::Min(2000, $response.Raw.Length)) } else { 'No response body.' }
         if ($response.StatusCode -eq 404 -and $Path -match '(?i)^Safes(?:/|$)') {
-            $detail += " Verify that profile '$($Context.Profile.Name)' uses the correct Vault API base URL (normally ending in /PasswordVault/API). For a per-safe request, confirm that the safe still exists and is visible to the signed-in user."
+            $detail += " Verify that profile '$($Context.Profile.Name)' uses the correct Vault API base URL (Gen 3 /api or Gen 2/on-prem /PasswordVault/API). For a per-safe request, confirm that the safe still exists and is visible to the signed-in user."
         }
         throw "$Method $uri failed with HTTP $($response.StatusCode). $detail"
     }
@@ -2076,7 +2194,7 @@ function Write-FastPASAuditEvent {
         outcome = $Outcome
         detail = (Protect-FastPASAuditValue $Detail)
     }
-    Add-Content -LiteralPath $path -Value ($auditEvent | ConvertTo-Json -Compress -Depth 20) -Encoding $script:Utf8EncodingName -WhatIf:$false
+    Add-Content -LiteralPath $path -Value ($auditEvent | ConvertTo-Json -Compress -Depth 20) -Encoding (Get-FastPASUtf8EncodingName) -WhatIf:$false
 }
 
 function New-FastPASResult {

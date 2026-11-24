@@ -61,7 +61,7 @@ function Show-FastPASProfileDialog {
             $controls[$key].Label.Visible = $isISPSS
             $controls[$key].Input.Visible = $isISPSS
         }
-        $controls.EndpointUrl.Label.Text = if ($deployment -eq 0) { 'Privilege Cloud API URL (optional)' }elseif ($deployment -eq 1) { 'PVWA URL' }else { 'Privilege Cloud PVWA URL' }
+        $controls.EndpointUrl.Label.Text = if ($deployment -eq 0) { 'Privilege Cloud API URL (optional; /api or /PasswordVault/API)' }elseif ($deployment -eq 1) { 'PVWA URL' }else { 'Privilege Cloud PVWA URL' }
         $controls.SkipCertificateCheck.Label.Visible = $deployment -eq 1
         $controls.SkipCertificateCheck.Input.Visible = $deployment -eq 1
         & $updateAuthFields

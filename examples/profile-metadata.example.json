@@ -1,18 +1,23 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "activeProfileId": "00000000-0000-0000-0000-000000000000",
   "profiles": [
     {
       "id": "00000000-0000-0000-0000-000000000000",
       "name": "example-tenant",
+      "deploymentType": "ispss",
       "authType": "oauth",
       "subdomain": "example",
       "identityHost": "example.id.cyberark.cloud",
-      "vaultApiBaseUrl": "https://example.privilegecloud.cyberark.cloud/PasswordVault/API",
+      "pvwaUrl": "https://example.privilegecloud.cyberark.cloud",
+      "vaultApiBaseUrl": "https://example.privilegecloud.cyberark.cloud/api",
       "applicationId": "FastPASAPI",
       "clientId": "operator@example.invalid",
       "username": "",
-      "secretStored": true
+      "radiusOtpDelimiter": ",",
+      "skipCertificateCheck": false,
+      "createdAt": "2026-01-01T00:00:00.0000000+00:00",
+      "updatedAt": "2026-01-01T00:00:00.0000000+00:00"
     }
   ]
 }

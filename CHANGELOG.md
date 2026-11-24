@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added ISPSS API-generation detection. Gen 3 tenants use `/api`, while
+  explicit or detected Gen 2 endpoints retain `/PasswordVault/API`; saved
+  profiles are corrected during connection when the alternate route is
+  positively detected.
+- Removed config schema and output encoding dependence on mutable module-scope
+  variables. Profile, audit, and CSV output now select their constants locally,
+  preventing the reported unset-schema and null-encoding failures.
+- Confirmed bulk account deletion accepts unrelated blank CSV columns; only a
+  blank or duplicate `AccountID` blocks the run before deletion.
 - Added `bulk.accounts.delete-by-id`, a guarded bulk-delete workflow for a
   one-column `AccountID` CSV. It validates the complete file before deletion,
   rejects blank and duplicate IDs, supports `WhatIf`, avoids destructive

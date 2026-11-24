@@ -183,3 +183,7 @@ details.
 `PVWAUrl` may be the HTTPS server root, `/PasswordVault`, or
 `/PasswordVault/API`; FastPAS normalizes it to the API base. Profiles never
 contain the password, OAuth secret, OTP, session token, or account content.
+
+For ISPSS, `VaultApiBaseUrl` accepts the Gen 3 tenant root or `/api` route and
+the Gen 2 `/PasswordVault` or `/PasswordVault/API` route. A bare ISPSS tenant
+root is normalized to `/api`.
