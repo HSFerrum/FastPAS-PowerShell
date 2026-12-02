@@ -21,8 +21,10 @@ FastPAS probes the tenant API generation during discovery. Gen 3 uses
 `https://<subdomain>.privilegecloud.cyberark.cloud/api`; Gen 2 uses
 `https://<subdomain>.privilegecloud.cyberark.cloud/PasswordVault/API`. Either
 exact URL can be supplied as an override. A saved endpoint is changed only when
-the alternate route is positively detected; if probing is blocked, FastPAS
-keeps the saved value.
+the alternate route returns a successful authenticated response; if probing is
+blocked or forbidden, FastPAS keeps the saved value. A 403 does not cause a
+new login because it indicates authorization or gateway policy rather than an
+expired token.
 
 External IdP profiles open the CyberArk-provided HTTPS URL in the system browser,
 so Entra, Okta, Ping, or another configured provider owns its password, MFA, and

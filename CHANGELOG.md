@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fixed repeated authentication prompts after HTTP 403 responses. FastPAS now
+  refreshes a session only after HTTP 401; a 403 is reported immediately as an
+  authorization or gateway denial and is never retried.
+- Added an authenticated, read-only Gen 2/Gen 3 endpoint probe after ISPSS
+  login. FastPAS changes a saved API route only when the platform token gets a
+  successful response from the alternate route, and includes both probe
+  statuses in subsequent 403 diagnostics.
 - Added ISPSS API-generation detection. Gen 3 tenants use `/api`, while
   explicit or detected Gen 2 endpoints retain `/PasswordVault/API`; saved
   profiles are corrected during connection when the alternate route is

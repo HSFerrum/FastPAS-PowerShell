@@ -83,10 +83,13 @@ Describe 'FastPAS profiles' {
         $profileRecord = New-FastPASProfile -Name repair -Subdomain example -IdentityHost discovered.my.idaptive.app `
             -VaultApiBaseUrl 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API' `
             -AuthType oauth -ApplicationId app -ClientId client
-        Mock -ModuleName FastPAS.PowerShell Test-FastPASVaultApiEndpoint {
-            $BaseUrl.EndsWith('/api', [StringComparison]::Ordinal)
-        }
         Mock -ModuleName FastPAS.PowerShell Invoke-FastPASRawRequest {
+            if ($Uri -like '*/PasswordVault/API/Safes?limit=1') {
+                return [pscustomobject]@{StatusCode = 404; Raw = ''; Data = $null}
+            }
+            if ($Uri -like '*/api/Safes?limit=1') {
+                return [pscustomobject]@{StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{value = @()}}
+            }
             [pscustomobject]@{
                 StatusCode = 200
                 Raw = '{}'
@@ -233,6 +236,7 @@ Describe 'FastPAS API client' {
                 ExpiresAt = [DateTimeOffset]::UtcNow.AddMinutes(10);
                 CorrelationId = 'c1';
                 NonInteractive = $true;
+                ApiEndpointProbe = @();
                 Disconnected = $false
             }
         }
@@ -252,6 +256,43 @@ Describe 'FastPAS API client' {
             Mock Invoke-FastPASRawRequest { [pscustomobject]@{StatusCode = 200; Data = [pscustomobject]@{value = @() }; Raw = '{}' } }
             $null = Invoke-FastPASApiRequest -Context $script:context -Method GET -Path Safes
             Should -Invoke Invoke-FastPASRawRequest -Times 1 -ParameterFilter { $Headers.Authorization -eq 'raw-pvwa-token' }
+        }
+
+        It 'renews once on 401 and retries the request' {
+            $script:requestNumber = 0
+            Mock Invoke-FastPASRawRequest {
+                $script:requestNumber++
+                if ($script:requestNumber -eq 1) {
+                    return [pscustomobject]@{StatusCode = 401; Data = $null; Raw = ''}
+                }
+                return [pscustomobject]@{StatusCode = 200; Data = [pscustomobject]@{value = @()}; Raw = '{}'}
+            }
+            Mock Update-FastPASContextToken {
+                $Context.PlatformToken = 'renewed-token'
+                $Context | Add-Member NoteProperty AuthorizationHeader 'Bearer renewed-token' -Force
+            }
+
+            $null = Invoke-FastPASApiRequest -Context $script:context -Method GET -Path Safes
+
+            Should -Invoke Update-FastPASContextToken -Times 1
+            Should -Invoke Invoke-FastPASRawRequest -Times 2
+        }
+
+        It 'never reauthenticates or retries a 403 response' {
+            $script:context.ApiEndpointProbe = @(
+                [pscustomobject]@{BaseUrl = 'https://example.invalid/api'; StatusCode = 403}
+            )
+            Mock Invoke-FastPASRawRequest {
+                [pscustomobject]@{StatusCode = 403; Data = $null; Raw = ''}
+            }
+            Mock Update-FastPASContextToken { throw 'A 403 must not trigger authentication.' }
+
+            {
+                Invoke-FastPASApiRequest -Context $script:context -Method GET -Path Safes
+            } | Should -Throw '*did not reauthenticate or retry*Authenticated endpoint probes*403*'
+
+            Should -Invoke Update-FastPASContextToken -Times 0
+            Should -Invoke Invoke-FastPASRawRequest -Times 1
         }
 
         It 'does not duplicate API when CyberArk returns a relative pagination link' {

@@ -53,8 +53,11 @@ at menu-render time using the descriptor's risk level.
 OAuth profiles validate the Identity token endpoint and request a PAM SaaS
 platform token. Interactive profiles use `StartAuthentication` and
 `AdvanceAuthentication`, including challenge selection and push polling. The
-API layer renews credentials once after a 401/403 and proactively renews shortly
-before known expiry.
+API layer renews credentials once after a 401 and proactively renews shortly
+before known expiry. It never refreshes or retries after a 403 because that
+status represents authorization or gateway policy, not an expired session.
+After ISPSS login, a read-only authenticated Safe-list probe resolves Gen 2
+versus Gen 3 routing without relying on ambiguous anonymous gateway responses.
 
 Federated profiles send `OobIdPAuth: true` to `StartAuthentication`. When
 CyberArk returns `IdpRedirectShortUrl` and `IdpLoginSessionId`, FastPAS opens the
