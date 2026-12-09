@@ -79,6 +79,37 @@ Describe 'FastPAS profiles' {
         $gen2.PVWAUrl | Should -Be 'https://legacy.privilegecloud.cyberark.cloud/PasswordVault'
     }
 
+    It 'repairs case-only endpoint differences before requesting accounts' {
+        $record = New-FastPASProfile -Name caseRepair -Subdomain example -IdentityHost discovered.my.idaptive.app `
+            -AuthType oauth -ApplicationId app -ClientId client
+        $configPath = Join-Path $env:FASTPAS_DATA_ROOT 'profiles.json'
+        $configText = Get-Content $configPath -Raw
+        $configText.Replace('cyberark.cloud/api', 'cyberark.cloud/API') | Set-Content $configPath
+        Mock -ModuleName FastPAS.PowerShell Invoke-FastPASRawRequest {
+            if ($Method -eq 'POST') {
+                return [pscustomobject]@{StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{access_token = 'synthetic-token'; expires_in = 900}}
+            }
+            if ($Uri -cmatch '/api/(Safes|Accounts)') {
+                return [pscustomobject]@{StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{value = @()}}
+            }
+            return [pscustomobject]@{StatusCode = 403; Raw = ''; Data = $null}
+        }
+        $secret = ConvertTo-SecureString 'SyntheticSecret' -AsPlainText -Force
+        try {
+            $session = Connect-FastPAS -ProfileId $record.Id -Secret $secret -NonInteractive
+            $session.Profile.VaultApiBaseUrl | Should -BeExactly 'https://example.privilegecloud.cyberark.cloud/api'
+            (Get-FastPASProfile -Id $record.Id).VaultApiBaseUrl | Should -BeExactly 'https://example.privilegecloud.cyberark.cloud/api'
+            $null = Invoke-FastPASApiRequest -Context $session -Method GET -Path Accounts
+            Should -Invoke Invoke-FastPASRawRequest -ModuleName FastPAS.PowerShell -Times 1 -ParameterFilter {
+                $Uri -ceq 'https://example.privilegecloud.cyberark.cloud/api/Accounts'
+            }
+        }
+        finally {
+            if ($session) { Disconnect-FastPAS $session }
+            $secret.Dispose()
+        }
+    }
+
     It 'repairs a saved Gen 2 endpoint when the Gen 3 route is detected' {
         $profileRecord = New-FastPASProfile -Name repair -Subdomain example -IdentityHost discovered.my.idaptive.app `
             -VaultApiBaseUrl 'https://example.privilegecloud.cyberark.cloud/PasswordVault/API' `

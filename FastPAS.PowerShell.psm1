@@ -167,7 +167,8 @@ function Resolve-FastPASAuthenticatedPrivilegeCloudApiBaseUrl {
 
 function Set-FastPASProfileApiBaseUrl {
     param([Parameter(Mandatory)]$ProfileRecord, [Parameter(Mandatory)][string]$VaultApiBaseUrl)
-    if ($VaultApiBaseUrl -ieq $ProfileRecord.VaultApiBaseUrl) { return }
+    # URL paths can be case-sensitive; persist verified case-only repairs too.
+    if ($VaultApiBaseUrl -ceq $ProfileRecord.VaultApiBaseUrl) { return }
     $apiUri = [uri]$VaultApiBaseUrl
     $pvwaUrl = if ($apiUri.AbsolutePath -match '(?i)^/PasswordVault/API/?$') {
         "$($apiUri.Scheme)://$($apiUri.Authority)/PasswordVault"
@@ -1073,7 +1074,7 @@ function Connect-FastPAS {
             $apiResolution = Resolve-FastPASAuthenticatedPrivilegeCloudApiBaseUrl `
                 -Profile $profileRecord -AuthorizationHeader $authorizationHeader
             $apiEndpointProbe = @($apiResolution.Results)
-            if ($apiResolution.Verified -and $apiResolution.BaseUrl -ine $profileRecord.VaultApiBaseUrl) {
+            if ($apiResolution.Verified -and $apiResolution.BaseUrl -cne $profileRecord.VaultApiBaseUrl) {
                 Set-FastPASProfileApiBaseUrl -ProfileRecord $profileRecord -VaultApiBaseUrl $apiResolution.BaseUrl
             }
         }

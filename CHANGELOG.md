@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.6 - 2026-12-09
+
+- Fixed ISPSS profiles retaining uppercase `/API` after a successful lowercase
+  `/api` probe. Verified case-only URL repairs now update both the active session
+  and saved profile before account and Safe requests.
+- Added a regression test covering login, saved-profile repair, and the subsequent
+  account request with case-sensitive endpoint responses.
+
+## Earlier changes
+
 - Fixed repeated authentication prompts after HTTP 403 responses. FastPAS now
   refreshes a session only after HTTP 401; a 403 is reported immediately as an
   authorization or gateway denial and is never retried.
