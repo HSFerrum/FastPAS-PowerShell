@@ -792,6 +792,133 @@ Describe 'Bulk account deletion by AccountID CSV' {
     }
 }
 
+Describe 'Shared Services EVD export' {
+    InModuleScope FastPAS.PowerShell {
+        It 'exports scoped datasets, identifies partial collections, and packages SQL staging' {
+            $context = [pscustomobject]@{
+                DeploymentType = 'ispss'; PlatformToken = 'test'; Disconnected = $false
+                ExpiresAt = [DateTimeOffset]::UtcNow.AddMinutes(10)
+                Profile = [pscustomobject]@{ Name = 'EVD test'; Subdomain = 'example'; VaultApiBaseUrl = 'https://example.invalid/api' }
+            }
+            Mock Invoke-FastPASRawRequest {
+                if ($Uri -match '/Safes\?') {
+                    $items = @(
+                        [pscustomobject]@{ safeName = 'Prod-One'; safeUrlId = 's1'; safeNumber = 1; description = ('R&D, "{0}"' -f [char]0xe9) }
+                        [pscustomobject]@{ safeName = 'Prod-Two'; safeUrlId = 's2'; safeNumber = 2 }
+                        [pscustomobject]@{ safeName = 'Dev'; safeUrlId = 's3'; safeNumber = 3 }
+                    )
+                }
+                elseif ($Uri -match '/s2/Members') { return [pscustomobject]@{ StatusCode = 403; Raw = ''; Data = $null } }
+                elseif ($Uri -match '/Members\?') {
+                    $items = @([pscustomobject]@{ memberName = 'Readers'; memberType = 'Role'; permissions = @{ listAccounts = $true } })
+                }
+                elseif ($Uri -match '/Accounts\?') {
+                    $items = @(
+                        [pscustomobject]@{ id = '1_1'; safeName = 'Prod-One'; platformAccountProperties = @{ Port = 22; PrivateKey = 'excluded' } }
+                        [pscustomobject]@{ id = '1_2'; safeName = 'Prod-One'; platformAccountProperties = [pscustomobject]@{} }
+                        [pscustomobject]@{ id = '1_3'; safeName = 'Prod-One'; platformAccountProperties = 'unexpected shape' }
+                        [pscustomobject]@{ id = '1_4'; safeName = 'Prod-One'; platformAccountProperties = [pscustomobject]@{ Keys = 'field value' } }
+                        [pscustomobject]@{ id = '3_1'; safeName = 'Dev' }
+                    )
+                }
+                elseif ($Uri -match '/1_1/Activities/') {
+                    return [pscustomobject]@{ StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{
+                            Activities = @([pscustomobject]@{ Date = 1698947376; User = 'auditor'; Action = 'Listed' })
+                        } }
+                }
+                elseif ($Uri -match '/Activities/') {
+                    return [pscustomobject]@{ StatusCode = 403; Raw = ''; Data = $null }
+                }
+                elseif ($Uri -match '/platforms/master-rotation-policy$') {
+                    return [pscustomobject]@{ StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{ verificationEnabled = $true } }
+                }
+                else { $items = @() }
+                return [pscustomobject]@{ StatusCode = 200; Raw = '{}'; Data = [pscustomobject]@{ value = $items } }
+            }
+            $auditPath = Join-Path $TestDrive 'audit.json'
+            '{"data":[{"uuid":"e1","timestamp":1698947376,"safe":"Prod-One"},{"uuid":"e1","timestamp":1698947376,"safe":"Prod-One"},{"uuid":"e2","timestamp":1698947376,"safe":"Dev"}]}' |
+                Set-Content -LiteralPath $auditPath -Encoding UTF8
+            $result = Invoke-FastPASCommand -Id telemetry.shared-services-evd -Context $context -NonInteractive `
+                -OutputPath (Join-Path $TestDrive 'evd-output') -Arguments @{ SafeNameRegex = '^prod-'; AuditExportPath = $auditPath }
+            $result.Success | Should -BeTrue
+            $folder = $result.Artifacts[0]
+            (Split-Path (Split-Path $folder -Parent) -Leaf) | Should -Be 'shared_services_evd'
+            (Import-Csv (Join-Path $folder 'Safes.csv')).Count | Should -Be 2
+            (Import-Csv (Join-Path $folder 'Safes.csv') -Encoding UTF8)[0].Description | Should -Be ('R&D, "{0}"' -f [char]0xe9)
+            $files = @(Import-Csv (Join-Path $folder 'Files.csv'))
+            $files.Count | Should -Be 4
+            $files.AccountId | Should -Contain '1_2'
+            $files.AccountId | Should -Contain '1_3'
+            $properties = @(Import-Csv (Join-Path $folder 'ObjectProperties.csv'))
+            $properties.Count | Should -Be 2
+            $properties.PropertyName | Should -Contain 'Port'
+            ($properties | Where-Object PropertyName -EQ 'Keys').PropertyValue | Should -Be 'field value'
+            (Import-Csv (Join-Path $folder 'Owners.csv')).ListAccounts | Should -Be 'True'
+            @(Get-Content (Join-Path $folder 'Groups.csv')).Count | Should -Be 1
+            $coverage = Import-Csv (Join-Path $folder 'Coverage.csv')
+            $coverage.Count | Should -Be 16
+            ($coverage | Where-Object Dataset -EQ 'Owners').Status | Should -Be 'Partial'
+            ($coverage | Where-Object Dataset -EQ 'ObjectProperties').Status | Should -Be 'Partial'
+            ($coverage | Where-Object Dataset -EQ 'Italogfile').Status | Should -Be 'NotCollected'
+            ($coverage | Where-Object Dataset -EQ 'MasterPolicySettings').Status | Should -Be 'Partial'
+            ($coverage | Where-Object Dataset -EQ 'Log').Detail | Should -Match '1 account\(s\) read, 3 failed'
+            (Import-Csv (Join-Path $folder 'Log.csv')).AccountId | Should -Be '1_1'
+            @(Import-Csv (Join-Path $folder 'Events.csv')).Count | Should -Be 1
+            Get-Content (Join-Path $folder 'Load-SqlServer.sql') -Raw | Should -Match 'COUNT_BIG\(\*\).*\[Files\]'
+            Should -Invoke Invoke-FastPASRawRequest -Times 0 -Exactly -ParameterFilter { $Uri -match '/s3/Members' -or $Method -ne 'GET' }
+        }
+
+        It 'writes coverage and a loader for completed files after an unexpected collector error' {
+            $context = [pscustomobject]@{ DeploymentType = 'ispss'; Profile = [pscustomobject]@{ Name = 'EVD test' } }
+            Mock Get-FastPASPagedItems { [pscustomobject]@{ safeName = 'Prod-One'; safeUrlId = 's1' } }
+            Mock Get-FastPASPermissionColumnMap { throw 'Synthetic collector failure' }
+
+            $result = Invoke-FastPASCommand -Id telemetry.shared-services-evd -Context $context -NonInteractive `
+                -OutputPath (Join-Path $TestDrive 'evd-interrupted')
+
+            $result.Success | Should -BeFalse
+            $folder = $result.Artifacts[0]
+            $coverage = Import-Csv (Join-Path $folder 'Coverage.csv')
+            ($coverage | Where-Object Dataset -EQ 'Safes').Status | Should -Be 'Exported'
+            ($coverage | Where-Object Dataset -EQ 'Owners').Status | Should -Be 'Interrupted'
+            Get-Content (Join-Path $folder 'Load-SqlServer.sql') -Raw | Should -Not -Match '\[Owners\]'
+            (Get-Content (Join-Path $folder 'manifest.json') -Raw | ConvertFrom-Json).RunError | Should -Match 'Collection stopped'
+        }
+    }
+}
+
+Describe 'Safe inventory regex filtering' {
+    InModuleScope FastPAS.PowerShell {
+        BeforeEach {
+            $script:inventoryContext = [pscustomobject]@{ Profile = [pscustomobject]@{ Name = 'inventory-test' } }
+            Mock Get-FastPASPagedItems {
+                foreach ($name in 'finance-prod', 'Payroll-Prod', 'Finance-Dev', 'Other') {
+                    [pscustomobject]@{ safeName = $name }
+                }
+            }
+        }
+
+        It 'filters the paged safe list case-insensitively without sending regex to CyberArk' {
+            $result = Invoke-FastPASCommand -Id safe.inventory -Context $script:inventoryContext -NonInteractive `
+                -OutputPath (Join-Path $TestDrive 'regex-matches') `
+                -Arguments @{ SafeNameRegex = '^(Finance-Prod|Payroll-Prod)$' }
+
+            $result.Data.Count | Should -Be 2
+            $result.Data.SafeName | Should -Contain 'finance-prod'
+            $result.Data.SafeName | Should -Contain 'Payroll-Prod'
+            Should -Invoke Get-FastPASPagedItems -Times 1 -Exactly -ParameterFilter { $Path -eq 'Safes' -and $Query.Count -eq 0 }
+        }
+
+        It 'rejects an invalid pattern before requesting any safes' {
+            {
+                Invoke-FastPASCommand -Id safe.inventory -Context $script:inventoryContext -NonInteractive `
+                    -Arguments @{ SafeNameRegex = '[' }
+            } | Should -Throw '*SafeNameRegex is not a valid*'
+            Should -Invoke Get-FastPASPagedItems -Times 0 -Exactly
+        }
+    }
+}
+
 Describe 'Empty-result compatibility for every collection report' {
     InModuleScope FastPAS.PowerShell {
         It 'returns a command result instead of throwing when APIs return no visible records' {

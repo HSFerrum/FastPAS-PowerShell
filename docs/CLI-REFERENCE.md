@@ -78,7 +78,8 @@ command has no value in that column. Template names live in `templates/csv`.
 | `telemetry.license-capacity` | — | — | — | — |
 | `account.inventory` | Search, SafeName | — | — | — |
 | `safe.members.report` | SafeName | — | — | — |
-| `safe.inventory` | Search | — | — | — |
+| `safe.inventory` | Search, SafeNameRegex | — | — | — |
+| `telemetry.shared-services-evd` | SafeNameRegex, AuditExportPath | — | — | — |
 | `bulk.safes.apply` | CsvPath | CsvPath | — | bulk-safes.csv |
 | `bulk.safe-members.apply` | CsvPath | CsvPath | — | bulk-safe-members.csv |
 | `bulk.safe-members.import-compatible` | CsvPath | CsvPath | — | safe-member-permissions.csv |
@@ -127,8 +128,10 @@ command has no value in that column. Template names live in `templates/csv`.
 | `AccountId` | One exact CyberArk account ID. |
 | `AccountIds` | JSON array of account IDs; the interactive menu accepts comma-separated IDs. |
 | `ApplicationId` | Exact Application ID filter. |
+| `AuditExportPath` | Existing UTF-8 Idira Audit Service JSON export with a top-level `data` array, for Shared Services EVD. |
 | `BaselinePath` | Existing platform-baseline JSON file. |
 | `CsvPath` | Existing reviewed CSV file appropriate to the command. |
+| `SafeNameRegex` | Optional case-insensitive .NET regex on safe names. Use `^(Finance-Prod\|Payroll-Prod)$` for exact alternatives or `^Finance-` for a prefix. In Safe Inventory, any `Search` argument narrows the candidates before regex matching. In Shared Services EVD, the pattern scopes Safe-linked datasets. |
 | `Concurrency` | Parallel transfer workers, 1 through 32; default 12. |
 | `Description` | Optional safe description. |
 | `DetailMode` | `Always` for authoritative per-account details, or `Inventory` for a faster deployment-validated path. |

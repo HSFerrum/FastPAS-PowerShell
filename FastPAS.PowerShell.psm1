@@ -1213,11 +1213,12 @@ function Get-FastPASPagedItems {
     param(
         [Parameter(Mandatory)]$Context, [Parameter(Mandatory)][string]$Path,
         [hashtable]$Query = @{}, [string[]]$CollectionNames = @('value', 'Value', 'Accounts', 'Safes', 'Recordings'),
-        [int]$Limit = 500, [int]$MaximumPages = 100
+        [int]$Limit = 500, [int]$MaximumPages = 100, [switch]$RequireComplete
     )
     $all = [Collections.Generic.List[object]]::new()
     $offset = 0
     $followingNextLink = $false
+    $visitedLinks = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     for ($page = 0;
         $page -lt $MaximumPages;
         $page++) {
@@ -1233,21 +1234,43 @@ function Get-FastPASPagedItems {
             if ($null -ne $items) { break }
         }
         if ($null -eq $items -and $response -is [array]) { $items = $response }
+        if ($RequireComplete -and $null -eq $items -and $response -isnot [array]) {
+            $hasCollection = $false
+            if ($null -ne $response) {
+                foreach ($name in $CollectionNames) {
+                    $property = $response.PSObject.Properties[$name]
+                    if ($property -and $property.Value -is [array]) { $hasCollection = $true; break }
+                }
+            }
+            if (-not $hasCollection) { throw "Unexpected collection response for '$Path'." }
+        }
         $batch = @($items)
+        if ($RequireComplete -and $null -eq $items) { $batch = @() }
         foreach ($item in $batch) { $all.Add($item) }
         $nextLink = Get-FastPASPropertyValue $response @('nextLink', 'NextLink')
         $count = Get-FastPASPropertyValue $response @('count', 'Count', 'Total')
         if ($nextLink) {
+            if ($RequireComplete) {
+                $baseUrl = $Context.Profile.VaultApiBaseUrl
+                $baseUri = [uri]$baseUrl
+                $nextUri = [uri](Join-FastPASApiUri -BaseUrl $baseUrl -Path $nextLink)
+                if ($nextUri.Scheme -ne 'https' -or $nextUri.Authority -ne $baseUri.Authority -or $nextUri.UserInfo) {
+                    throw 'The API returned a pagination link outside the active tenant.'
+                }
+                if (-not $visitedLinks.Add($nextUri.AbsoluteUri)) { throw 'The API returned a repeated pagination link.' }
+                $nextLink = $nextUri.AbsoluteUri
+            }
             $Path = [string]$nextLink;
             $Query = @{}
             $followingNextLink = $true
         }
-        elseif ($batch.Count -lt $Limit -or ($count -and $all.Count -ge [int]$count)) { break }
+        elseif ($batch.Count -lt $Limit -or (-not $RequireComplete -and $count -and $all.Count -ge [int]$count)) { return @($all) }
         else {
             $offset += $Limit
             $followingNextLink = $false
         }
     }
+    if ($RequireComplete) { throw "Pagination reached the $MaximumPages page limit for '$Path'." }
     return @($all)
 }
 

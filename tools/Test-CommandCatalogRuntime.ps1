@@ -182,6 +182,7 @@ try {
                 @{Id = 'account.inventory'; Arguments = @{}; Context = $ispssContext},
                 @{Id = 'safe.members.report'; Arguments = @{}; Context = $ispssContext},
                 @{Id = 'safe.inventory'; Arguments = @{}; Context = $ispssContext},
+                @{Id = 'telemetry.shared-services-evd'; Arguments = @{}; Context = $ispssContext},
                 @{Id = 'safe.list'; Arguments = @{}; Context = $ispssContext},
                 @{Id = 'safe.detail'; Arguments = @{SafeName = 'Demo'}; Context = $ispssContext},
                 @{Id = 'safe.members.list'; Arguments = @{SafeName = 'Demo'}; Context = $ispssContext},

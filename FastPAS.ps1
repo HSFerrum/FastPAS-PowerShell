@@ -61,7 +61,7 @@ function Read-FastPASCommandArguments {
     }
 
     foreach ($name in @($Descriptor.Parameters)) {
-        $isInputPath = $name -in @('CsvPath', 'BaselinePath', 'EndpointCsvPath')
+        $isInputPath = $name -in @('CsvPath', 'BaselinePath', 'EndpointCsvPath', 'AuditExportPath')
         $helpText = [string]$Descriptor.ParameterHelp[$name]
         if ($helpText) { Write-Host "`n$name - $helpText" -ForegroundColor DarkGray }
 

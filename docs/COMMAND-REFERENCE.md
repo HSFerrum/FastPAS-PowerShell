@@ -1,12 +1,14 @@
 # FastPAS command reference
 
-The catalog contains 48 commands. The primary menu below identifies the best
+The catalog contains 49 commands. The primary menu below identifies the best
 place to look first; cross-functional commands also appear in other relevant
 menus. The interactive launcher displays the same description before asking for
 inputs. Run `Get-FastPASCommand -Id <id>` after importing the module to inspect
 parameters, required values, defaults, risk, and the suggested CSV template.
 
 ## Telemetry and Reports
+
+- `telemetry.shared-services-evd` — [Shared Services EVD export and SQL Server loader](SHARED-SERVICES-EVD.md).
 
 - `telemetry.components` — most-used PSM connection components dashboard.
 - `telemetry.active-users` — Identity user activity and inactivity dashboard.

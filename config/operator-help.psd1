@@ -3,6 +3,7 @@
         AccountId = 'CyberArk account ID. Obtain it from Search accounts or an account inventory export.'
         AccountIds = 'One or more CyberArk account IDs separated by commas.'
         ApplicationId = 'Application ID to filter. Leave blank to include every application.'
+        AuditExportPath = 'Optional path to a UTF-8 Audit Service JSON export with a data array. Leave blank to use FASTPAS_EVD_AUDIT_EXPORT if configured.'
         BaselinePath = 'Existing platform_baseline JSON file to compare. Leave blank to create a new baseline.'
         CsvPath = 'Full path to the CSV you reviewed and intend to process. Drag-and-drop or paste the file path.'
         Concurrency = 'Number of parallel authenticated workers. Use 12 initially; allowed range is 1 through 32.'
@@ -27,11 +28,13 @@
         Reason = 'Auditable reason included with every current-secret retrieval.'
         ResumePath = 'Existing account_safe_transfer run directory to reconcile and safely continue.'
         SafeName = 'Exact safe name, unless the prompt says it is an optional filter.'
+        SafeNameRegex = 'Optional case-insensitive safe-name regex, such as ^(Finance-Prod|Payroll-Prod)$. Leave Search blank to match against all visible safes.'
         Search = 'Optional text search. Leave blank to return all items you are authorized to see.'
         Status = 'Optional status text filter.'
         UserName = 'Optional Vault username filter.'
     }
     Commands = @{
+        'telemetry.shared-services-evd' = @{ Description = 'Export Shared Services inventory and entitlements, coverage status, and a SQL Server loader into one run folder.' }
         'telemetry.components' = @{ Description = 'Ranks PSM connection components by use during the selected period.'; Defaults = @{ LookbackDays = 7 } }
         'telemetry.active-users' = @{ Description = 'Shows Identity users grouped by recent activity and inactivity.' }
         'telemetry.account-failures' = @{ Description = 'Combines CPM account-management failures with failed PSM session evidence.'; Defaults = @{ LookbackDays = 7 } }
@@ -39,7 +42,7 @@
         'telemetry.license-capacity' = @{ Description = 'Reports Privilege Cloud licensed, used, and available user/application capacity with utilization warnings. Requires a Privilege Cloud administrator role.' }
         'account.inventory' = @{ Description = 'Exports account metadata to CSV and HTML; it never exports passwords.' }
         'safe.members.report' = @{ Description = 'Exports safe members and their exact permissions for one or all visible safes.' }
-        'safe.inventory' = @{ Description = 'Exports safe names, retention, CPM assignment, and other safe metadata.' }
+        'safe.inventory' = @{ Description = 'Exports safe metadata for all visible safes or safes matching a search or name regex.' }
         'bulk.safes.apply' = @{ Description = 'Creates, updates, or deletes safes from a reviewed CSV.'; Required = @('CsvPath'); Template = 'bulk-safes.csv' }
         'bulk.safe-members.apply' = @{ Description = 'Adds, updates, or removes safe members using role-based permissions.'; Required = @('CsvPath'); Template = 'bulk-safe-members.csv' }
         'bulk.safe-members.import-compatible' = @{ Description = 'Adds missing safe members using explicit permission columns from an export.'; Required = @('CsvPath'); Template = 'safe-member-permissions.csv' }

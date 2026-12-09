@@ -37,7 +37,7 @@ owners.
 - [Operator guide](docs/OPERATOR-GUIDE.md)
 - [Launcher, module, and command flags](docs/CLI-REFERENCE.md)
 - [Deployment and profile guide](docs/DEPLOYMENTS.md)
-- [All 48 commands](docs/COMMAND-REFERENCE.md)
+- [All 49 commands](docs/COMMAND-REFERENCE.md)
 - [Menus and workflows](docs/MENU.md)
 - [CSV templates](templates/csv/README.md)
 - [Architecture](docs/ARCHITECTURE.md)
