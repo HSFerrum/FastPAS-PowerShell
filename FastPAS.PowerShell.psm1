@@ -1167,8 +1167,8 @@ function Join-FastPASApiUri {
 Calls a CyberArk Vault API path through an authenticated FastPAS session.
 .DESCRIPTION
 Builds the tenant URL, adds the platform token, and parses the response. A 401
-renews the current session once. A 403 is an authorization denial and is never
-retried or allowed to trigger another login.
+renews the current session once. ISPSS GET requests may try the alternate API
+route after 403/404/405 without another login. Writes are never route-replayed.
 #>
 function Invoke-FastPASApiRequest {
     [CmdletBinding()]
@@ -1191,6 +1191,41 @@ function Invoke-FastPASApiRequest {
         $authorization = if ($Context.PSObject.Properties['AuthorizationHeader'] -and $Context.AuthorizationHeader) { [string]$Context.AuthorizationHeader }else { "Bearer $($Context.PlatformToken)" }
         $response = Invoke-FastPASRawRequest -Method $Method -Uri $uri -Headers @{Authorization = $authorization } -Body $Body -SkipCertificateCheck:$skipCertificateCheck
     }
+    $routeDiagnostic = ''
+    if ($Method -eq 'GET' -and -not $NoRetry -and (Get-FastPASPropertyValue $Context @('DeploymentType')) -eq 'ispss' -and
+        $response.StatusCode -in @(403, 404, 405)) {
+        $requestUri = [uri]$uri
+        $profileUri = [uri]$Context.Profile.VaultApiBaseUrl
+        # Rewrite only a known API prefix on the active tenant. Preserve the
+        # actual endpoint, encoded query, filters, and pagination unchanged.
+        if ($requestUri.Scheme -eq 'https' -and $requestUri.Authority -eq $profileUri.Authority -and
+            -not $requestUri.UserInfo -and $requestUri.AbsolutePath -match '^/(api|PasswordVault/API)(/.*)$') {
+            $alternatePrefix = if ($Matches[1] -ieq 'api') { '/PasswordVault/API' } else { '/api' }
+            $alternateBase = 'https://' + $profileUri.Authority + $alternatePrefix
+            $alternateUri = $alternateBase + $Matches[2] + $requestUri.Query
+            try {
+                $alternateResponse = Invoke-FastPASRawRequest -Method GET -Uri $alternateUri `
+                    -Headers @{Authorization = $authorization} -SkipCertificateCheck:$skipCertificateCheck
+                $routeDiagnostic = " Alternate GET route $alternateUri returned HTTP $($alternateResponse.StatusCode)."
+                # A login/HTML page with HTTP 200 is not API success.
+                if ($alternateResponse.StatusCode -ge 200 -and $alternateResponse.StatusCode -lt 300 -and
+                    $null -ne $alternateResponse.Data -and $alternateResponse.Data -isnot [string]) {
+                    $response = $alternateResponse
+                    $uri = $alternateUri
+                    try {
+                        Set-FastPASProfileApiBaseUrl -ProfileRecord $Context.Profile -VaultApiBaseUrl $alternateBase
+                        Write-Verbose "Verified alternate API route and saved profile '$($Context.Profile.Name)'."
+                    }
+                    catch {
+                        # Keep the successful result and in-memory route even if disk persistence fails.
+                        $Context.Profile.VaultApiBaseUrl = $alternateBase
+                        Write-Warning 'The alternate API route worked, but its profile update could not be saved. Check profile storage access.'
+                    }
+                }
+            }
+            catch { $routeDiagnostic = ' The alternate GET route could not be reached; the saved route was retained.' }
+        }
+    }
     if ($response.StatusCode -lt 200 -or $response.StatusCode -ge 300) {
         $detail = if ($response.Raw) { $response.Raw.Substring(0, [Math]::Min(2000, $response.Raw.Length)) } else { 'No response body.' }
         if ($response.StatusCode -eq 404 -and $Path -match '(?i)^Safes(?:/|$)') {
@@ -1202,10 +1237,10 @@ function Invoke-FastPASApiRequest {
                     if ($_.StatusCode) { "$($_.BaseUrl)=$($_.StatusCode)" }
                     else { "$($_.BaseUrl)=unavailable" }
                 }) -join ', '
-            $detail += ' FastPAS did not reauthenticate or retry this forbidden request. Authentication completed, but Privilege Cloud denied API authorization. Verify that the signed-in identity is assigned an appropriate Privilege Cloud role, can log in to this tenant, and has access to the requested safe/account. Also verify tenant IP allowlisting, proxy/TLS inspection, and gateway policy for the source server.'
+            $detail += ' FastPAS did not reauthenticate or retry the same forbidden request. The response alone does not identify whether the API or a gateway denied access. Check endpoint routing, the signed-in identity, tenant and safe/account permissions, and source-network policy.'
             if ($probeSummary) { $detail += " Authenticated endpoint probes: $probeSummary." }
         }
-        throw "$Method $uri failed with HTTP $($response.StatusCode). $detail"
+        throw "$Method $uri failed with HTTP $($response.StatusCode). $detail$routeDiagnostic"
     }
     return $response.Data
 }

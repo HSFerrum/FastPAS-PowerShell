@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.7 - 2026-12-09
+
+- ISPSS GET requests returning 403, 404, or 405 try the same request once on
+  the alternate `/api` or `/PasswordVault/API` route, using the existing token.
+  A successful JSON result updates the active session and saved profile.
+- Failed alternate routes retain the saved profile and report both outcomes.
+  Writes and explicit `NoRetry` reads never use route recovery.
+
 ## 0.5.6 - 2026-12-09
 
 - Fixed ISPSS profiles retaining uppercase `/API` after a successful lowercase

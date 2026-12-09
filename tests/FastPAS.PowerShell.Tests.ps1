@@ -94,7 +94,9 @@ Describe 'FastPAS profiles' {
             }
             return [pscustomobject]@{StatusCode = 403; Raw = ''; Data = $null}
         }
-        $secret = ConvertTo-SecureString 'SyntheticSecret' -AsPlainText -Force
+        $secret = [Security.SecureString]::new()
+        foreach ($character in 'SyntheticSecret'.ToCharArray()) { $secret.AppendChar($character) }
+        $secret.MakeReadOnly()
         try {
             $session = Connect-FastPAS -ProfileId $record.Id -Secret $secret -NonInteractive
             $session.Profile.VaultApiBaseUrl | Should -BeExactly 'https://example.privilegecloud.cyberark.cloud/api'

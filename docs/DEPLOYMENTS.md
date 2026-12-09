@@ -23,8 +23,13 @@ FastPAS probes the tenant API generation during discovery. Gen 3 uses
 exact URL can be supplied as an override. A saved endpoint is changed only when
 the alternate route returns a successful authenticated response; if probing is
 blocked or forbidden, FastPAS keeps the saved value. A 403 does not cause a
-new login because it indicates authorization or gateway policy rather than an
-expired token.
+new login. For ISPSS GET requests, a 403, 404, or 405 triggers one attempt of
+the same endpoint and query on the alternate API route. A successful JSON
+response updates the active session and saved profile, so subsequent operations
+and future logins prefer that route. A Safes probe alone does not establish
+Accounts compatibility. Failed alternatives leave the profile unchanged.
+Writes and `-NoRetry` requests are never replayed on another route. Run a
+read-only account inventory first when diagnosing an account write failure.
 
 External IdP profiles open the CyberArk-provided HTTPS URL in the system browser,
 so Entra, Okta, Ping, or another configured provider owns its password, MFA, and
